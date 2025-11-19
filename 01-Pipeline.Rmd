@@ -1,0 +1,1349 @@
+---
+title: "01-Pipeline"
+output: 
+  html_document:
+      df_print: paged
+date: "2025-02-21"
+---
+
+### load packages
+
+```{r packages, include = FALSE}
+library(dplyr)
+library(Seurat)
+library(patchwork)
+library(ggplot2)
+library(patchwork)
+
+# remove.packages("biomaRt")
+
+# if (!requireNamespace("BiocManager", quietly = TRUE))
+#     install.packages("BiocManager")
+
+# BiocManager::install("biomaRt", force = TRUE)
+
+# library(biomaRt)
+
+# install.packages("BiocManager") 
+BiocManager::install("MAST")
+
+library(DESeq2)
+```
+
+### Read RDS
+
+```{r Read RDS, eval=FALSE, include=FALSE}
+zwickdata <- readRDS("/Users/quexianjie/Desktop/Projects/Zwick/data/preprocessed_data.rds")
+str(zwickdata)
+```
+
+### check Seurat Object and extract subset EECs
+
+```{r extract subset EECs, eval=FALSE, include=FALSE}
+# check how many cells in the processed dataset
+table(Idents(zwickdata)) 
+
+# check all the columns in meta.data, focus on "cell.type" "cell_type" "annotation"
+head(zwickdata@meta.data)
+
+# find column "cell.type" "cell_type", check the two columns
+table(zwickdata@meta.data$cell.type)
+table(zwickdata@meta.data$cell_type)
+
+# extract subset
+EECs <- subset(zwickdata, subset = cell.type == "Enteroendocrine cell") 
+
+# check the new subset 
+str(EECs) # 17044 genes and 432 cells
+```
+
+## re-process the subset "EECs"
+
+### Normalize
+
+```{r, eval=FALSE, include=FALSE}
+EECs <- NormalizeData(EECs, normalization.method = "LogNormalize", scale.factor = 10000)
+EECs <- FindVariableFeatures(EECs, selection.method = "vst", nfeatures = 2000)
+```
+
+### find HVF
+
+```{r, eval=FALSE, include=FALSE}
+# Identify the 10 most highly variable genes
+top10 <- head(VariableFeatures(EECs), 10)
+
+# plot variable features with and without labels
+plot1 <- VariableFeaturePlot(EECs)
+plot1
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
+plot2
+```
+
+### scale
+
+```{r, eval=FALSE, include=FALSE}
+all.genes <- rownames(EECs)
+EECs <- ScaleData(EECs, features = all.genes)
+```
+
+## recluster EECs
+
+### PCA
+
+```{r PCA, eval=FALSE, include=FALSE}
+EECs <- RunPCA(EECs, features = VariableFeatures(object = EECs))
+
+# Determine the ‘dimensionality’ of the dataset
+
+DimHeatmap(EECs, dims = 1:15, cells = 432, balanced = TRUE)
+# I would say that the first 15 PCs all capture the variation.
+
+ElbowPlot(EECs) 
+# an ‘Elbow plot’ is a ranking of principle components based on the percentage of variance explained by each one 
+
+# observe an ‘elbow’ at PC4 and PC8, suggesting that the majority of true signal is captured in the first 4 PCs and 8 PCs.
+
+########## Use a quantitative method to decide how many PCs to keep ##########
+
+# calculate PVE (Proportion of Variance Explained)
+
+Stdev(EECs) 
+
+pc_stdev <- EECs[["pca"]]@stdev
+pve <- (pc_stdev^2) / sum(pc_stdev^2)
+print(pve[1:10])
+
+cumulative_pve <- cumsum(pve)
+print(cumulative_pve[1:10])
+
+# plot
+
+pve_df <- data.frame(PC = 1:length(pve), PVE = pve, Cumulative_PVE = cumulative_pve)
+
+ggplot(pve_df, aes(x = PC, y = PVE)) +
+  geom_point() + 
+  geom_line() +
+  geom_vline(xintercept = c(4, 8, 15), linetype = "dashed", color = "red", size = 1) +  
+  scale_x_continuous(breaks = c(1, 4, 8, 10, 15, 20, 30, 40)) +
+  xlab("Principal Component (PC)") +
+  ylab("Proportion of Variance Explained (PVE)") +
+  ggtitle("Variance Explained by Each PC") +
+  theme_minimal(base_size = 15) +
+  theme(panel.grid = element_blank(),
+        axis.line = element_line(color = "black"))
+
+ggplot(pve_df, aes(x = PC, y = Cumulative_PVE)) +
+  geom_point() + 
+  geom_line() +
+  scale_y_continuous(breaks = seq(0.1, 1.0, by = 0.1), limits = c(0, 1)) + 
+  geom_hline(yintercept = c(0.8, 0.9), linetype = "dashed", color = "red", size = 1) +  
+  geom_vline(xintercept = c(which(cumulative_pve >= 0.8)[1], which(cumulative_pve >= 0.9)[1]), linetype = "dashed", color = "red", size = 1) +  
+  geom_text(aes(x = which(cumulative_pve >= 0.8)[1], y = 0.75, label = paste0("PC", which(cumulative_pve >= 0.8)[1])), color = "blue3", size = 5) +  
+  geom_text(aes(x = which(cumulative_pve >= 0.9)[1], y = 0.85, label = paste0("PC", which(cumulative_pve >= 0.9)[1])), color = "blue3", size = 5) +  
+  xlab("Principal Component (PC)") +
+  ylab("Cumulative Variance Explained") +
+  ggtitle("Cumulative Variance Explained by PCs") +
+  theme_minimal(base_size = 15) +  
+  theme(panel.grid = element_blank(),
+        axis.line = element_line(color = "black"))  
+
+# I would choose 4, 8, 15, 29, 39 to perform downstream analyses respectively.
+```
+
+### recluster in different PCs (UMAP)
+
+found 6 clusters using the first 4 PCs
+found 7 clusters using the first 8 PCs 
+found 6 clusters using the first 15 PCs 
+found 5 clusters using the first 29 PCs 
+found 5 clusters using the first 39 PCs 
+
+I would say that it is more reliable to capture more than 80% of the variation. So we can use 29 PCs, 39 Pcs or even 50 PCs.
+
+EECs have been reported to comprise 8 distinct sub-classes, such that cells expressing Sct, Cck, Gcg or GIP are traditionally termed S, I, L and K cells. (https://pmc.ncbi.nlm.nih.gov/articles/PMC6022292/) 
+
+found 6 clusters using the first 4 PCs 
+
+```{r cluster the cells using the first 4 PCs, eval=FALSE, include=FALSE}
+EECs <- FindNeighbors(EECs, dims = 1:4)
+EECs <- FindClusters(EECs, resolution = 0.5)
+head(Idents(EECs), 5)
+
+EECs <- RunUMAP(EECs, dims = 1:4)
+png("/Users/quexianjie/Desktop/Projects/Zwick/figures/EECs_UMAP_4.png",
+    width = 6, height = 4, units = "in", res = 300)
+DimPlot(EECs, reduction = "umap", label = TRUE) + 
+  ggtitle("EECs_UMAP_4_PCs")
+dev.off()
+saveRDS(EECs, file = "/Users/quexianjie/Desktop/Projects/Zwick/output/EECs_PC_4.rds")
+```
+
+found 7 clusters using the first 8 PCs 
+
+```{r cluster the cells using the first 8 PCs, eval=FALSE, include=FALSE}
+EECs <- FindNeighbors(EECs, dims = 1:8)
+EECs <- FindClusters(EECs, resolution = 0.5)
+head(Idents(EECs), 5)
+
+EECs <- RunUMAP(EECs, dims = 1:8)
+png("/Users/quexianjie/Desktop/Projects/Zwick/figures/EECs_UMAP_8.png",
+    width = 6, height = 4, units = "in", res = 300)
+DimPlot(EECs, reduction = "umap", label = TRUE) + 
+  ggtitle("EECs_UMAP_8_PCs")
+dev.off()
+saveRDS(EECs, file = "/Users/quexianjie/Desktop/Projects/Zwick/output/EECs_PC_8.rds")
+```
+
+found 6 clusters using the first 15 PCs 
+
+```{r cluster the cells using the first 15 PCs, eval=FALSE, include=FALSE}
+EECs <- FindNeighbors(EECs, dims = 1:15)
+EECs <- FindClusters(EECs, resolution = 0.5)
+head(Idents(EECs), 5)
+
+EECs <- RunUMAP(EECs, dims = 1:15)
+png("/Users/quexianjie/Desktop/Projects/Zwick/figures/EECs_UMAP_15.png",
+    width = 6, height = 4, units = "in", res = 300)
+DimPlot(EECs, reduction = "umap", label = TRUE) + 
+  ggtitle("EECs_UMAP_15_PCs")
+dev.off()
+saveRDS(EECs, file = "/Users/quexianjie/Desktop/Projects/Zwick/output/EECs_PC_15.rds")
+```
+
+found 5 clusters using the first 29 PCs 
+
+```{r cluster the cells using the first 29 PCs, eval=FALSE, include=FALSE}
+EECs <- FindNeighbors(EECs, dims = 1:29)
+EECs <- FindClusters(EECs, resolution = 0.5)
+head(Idents(EECs), 5)
+
+EECs <- RunUMAP(EECs, dims = 1:29)
+png("/Users/quexianjie/Desktop/Projects/Zwick/figures/EECs_UMAP_29.png",
+    width = 6, height = 4, units = "in", res = 300)
+DimPlot(EECs, reduction = "umap", label = TRUE) + 
+  ggtitle("EECs_UMAP_29_PCs")
+dev.off()
+saveRDS(EECs, file = "/Users/quexianjie/Desktop/Projects/Zwick/output/EECs_PC_29.rds")
+```
+
+found 5 clusters using the first 39 PCs 
+
+```{r cluster the cells using the first 39 PCs, eval = FALSE, include=FALSE}
+EECs <- FindNeighbors(EECs, dims = 1:39)
+EECs <- FindClusters(EECs, resolution = 2)
+head(Idents(EECs), 5)
+
+EECs <- RunUMAP(EECs, dims = 1:39)
+png("/Users/quexianjie/Desktop/Projects/Zwick/figures/EECs_UMAP_39_2_resolution.png", 
+    width = 6, height = 4, units = "in", res = 300)
+DimPlot(EECs, reduction = "umap", label = TRUE) + 
+  ggtitle("EECs_UMAP_39_PCs_2_resolution")
+dev.off()
+saveRDS(EECs, file = "/Users/quexianjie/Desktop/Projects/Zwick/output/EECs_PC_39_2_resolution.rds")
+```
+
+### FeaturePlot in Gcg, Sst, Gip, Tph1
+
+```{r FeaturePlot, eval=FALSE, include=FALSE}
+EECs_PC_39_2_re <- readRDS("/Users/quexianjie/Desktop/Projects/Zwick/output/EECs_PC_39_2_resolution.rds")
+
+# genes_of_interest <- c("Gcg", "Sst", "Gip", "Tph1")
+
+genes_of_interest <- c("Tph1")
+ 
+meta_features <- EECs_PC_39_2_re@assays$RNA@meta.features
+
+# Create a named vector that maps gene names to feature IDs
+gene_name_to_id <- setNames(rownames(meta_features), meta_features$feature_name)
+
+# Create vectors to store matching feature IDs and gene names
+genes_mapped <- c()
+gene_names <- c()
+
+# Loop through genes of interest in their original order
+for (gene in genes_of_interest) {
+  # Check if the gene exists in the dataset
+  if (gene %in% meta_features$feature_name && 
+      gene_name_to_id[gene] %in% rownames(EECs_PC_39_2_re@assays$RNA)) {
+    # Add the feature ID and gene name to our vectors
+    genes_mapped <- c(genes_mapped, gene_name_to_id[gene])
+    gene_names <- c(gene_names, gene)
+  }
+}
+
+png("/Users/quexianjie/Desktop/Projects/Zwick/figures/EECs_UMAP_39_2_resolution_FeaturePlot_Tph1.png", 
+    width = 6, height = 4, units = "in", res = 300)
+
+plots <- mapply(function(gene, name) {
+  FeaturePlot(EECs_PC_39_2_re, features = gene, pt.size = 3) + ggtitle(name)}, genes_mapped, gene_names, SIMPLIFY = FALSE)
+
+wrap_plots(plots) + plot_annotation(title = "Expression of Selected Genes_2_resolution_Tph1")
+dev.off()
+```
+
+### VlnPlot
+
+use VlnPlot to see the expression level of the gene, then we can decide to use Tph1 level = 0 / 1 / 2 to define "Tph1 producing cells"
+
+```{r VlnPlot}
+VlnPlot(EECs_PC_39_2_re, tph1_id)
+
+Tff3_id <- names(gene_id_to_name)[gene_id_to_name == "Tff3"]
+VlnPlot(EECs_PC_39_2_re, Tff3_id)
+```
+
+## Identify DE between Tph1 producing cells and Gcg producing cells
+
+Tph1-producing cells: Tph1 (Chga, Chgb, Ddc)
+
+Gcg-producing cells: Gcg (Pyy, Nts)
+
+```{r DE Genes}
+# use PCs = 39, resolution = 2
+EECs_PC_39_2_re <- readRDS("/Users/quexianjie/Desktop/Projects/Zwick/output/EECs_PC_39_2_resolution.rds")
+
+# build a map
+gene_id_to_name <- EECs_PC_39_2_re@assays$RNA@meta.features$feature_name
+names(gene_id_to_name) <- rownames(EECs_PC_39_2_re)
+
+# find Ensembl ID corresponding to Tph1 and Gcg
+tph1_id <- names(gene_id_to_name)[gene_id_to_name == "Tph1"]
+gcg_id <- names(gene_id_to_name)[gene_id_to_name == "Gcg"]
+
+# print the ID
+print(tph1_id)
+print(gcg_id)
+
+# define sub_type
+EECs_PC_39_2_re$sub_type <- "Other"
+EECs_PC_39_2_re$sub_type[which(EECs_PC_39_2_re@assays$RNA@data[tph1_id,] > 0)] <- "Tph1_positive"
+EECs_PC_39_2_re$sub_type[which(EECs_PC_39_2_re@assays$RNA@data[gcg_id,] > 0)] <- "Gcg_positive"
+
+# check the number of each sub_type
+table(EECs_PC_39_2_re$sub_type)
+
+# set cell identify
+Idents(EECs_PC_39_2_re) <- "sub_type"
+```
+
+## Wilcoxon rank sum test: by default, non-parametric
+
+I didn't use "only.pos = TRUE" because I also want to find genes expressed significantly in "ident.2" Gcg producing cells
+
+### wilco_lfc0.025 (13122 genes)
+
+```{r Wilcoxon wilco_lfc0.025}
+# find marker
+de_genes_0.025 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        logfc.threshold = 0.025
+                        )
+
+use_symbol <- function(de_result, gene_map){
+  de_result$gene_symbol <- gene_map[rownames(de_result)]
+  de_result$ensemble_id <- rownames(de_result)
+  rownames(de_result) <- de_result$gene_symbol
+  return(de_result)
+}
+
+# use gene symbol name
+de_genes_0.025 <- use_symbol(de_genes_0.025, gene_id_to_name)
+
+nrow(de_genes_0.025)
+
+# save DE genes
+write.csv(de_genes_0.025, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc0.025.csv")
+```
+
+### wilco_lfc0.025_pct0.05 (5162 genes)
+
+```{r Wilcoxon wilco_lfc0.025_pct0.05, eval=FALSE, include=FALSE}
+# find marker
+de_genes_0.025_0.05 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        logfc.threshold = 0.025,
+                        min.diff.pct = 0.05
+                        )
+
+# use gene symbol name
+de_genes_0.025_0.05 <- use_symbol(de_genes_0.025_0.05, gene_id_to_name)
+
+nrow(de_genes_0.025_0.05)
+
+# save DE genes
+write.csv(de_genes_0.025_0.05, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc0.025_pct0.05.csv")
+```
+
+### wilco_lfc0.025_pct0.1 (2146 genes)
+
+```{r Wilcoxon wilco_lfc0.025_pct0.1, eval=FALSE, include=FALSE}
+# find marker
+de_genes_0.025_0.1 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        logfc.threshold = 0.025,
+                        min.diff.pct = 0.1
+                        )
+
+# use gene symbol name
+de_genes_0.025_0.1 <- use_symbol(de_genes_0.025_0.1, gene_id_to_name)
+
+nrow(de_genes_0.025_0.1)
+
+# save DE genes
+write.csv(de_genes_0.025_0.1, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc0.025_pct0.1.csv")
+```
+
+### wilco_lfc0.05_pct0.05 (5075 genes)
+
+```{r Wilcoxon wilco_lfc0.05_pct0.05, eval=FALSE, include=FALSE}
+# find marker
+de_genes_0.05_0.05 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        logfc.threshold = 0.05,
+                        min.diff.pct = 0.05
+                        )
+
+# use gene symbol name
+de_genes_0.05_0.05 <- use_symbol(de_genes_0.05_0.05, gene_id_to_name)
+
+nrow(de_genes_0.05_0.05)
+
+# save DE genes
+write.csv(de_genes_0.05_0.05, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc0.05_pct0.05.csv")
+```
+
+### wilco_lfc0.05_pct0.1 (2131 genes)
+
+```{r Wilcoxon wilco_lfc0.05_pct0.1, eval=FALSE, include=FALSE}
+# find marker
+de_genes_0.05_0.1 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        logfc.threshold = 0.05,
+                        min.diff.pct = 0.1
+                        )
+
+# use gene symbol name
+de_genes_0.05_0.1 <- use_symbol(de_genes_0.05_0.1, gene_id_to_name)
+
+nrow(de_genes_0.05_0.1)
+
+# save DE genes
+write.csv(de_genes_0.05_0.1, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc0.05_pct0.1.csv")
+```
+
+### wilco_lfc0.1_pct0.1 (2088 genes)
+
+```{r Wilcoxon wilco_lfc0.1_pct0.1, eval=FALSE, include=FALSE}
+# find marker
+de_genes_0.1_0.1 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.1,
+                        logfc.threshold = 0.1)
+
+# use gene symbol name
+use_symbol <- function(de_result, gene_map){
+  de_result$gene_symbol <- gene_map[rownames(de_result)]
+  de_result$ensemble_id <- rownames(de_result)
+  rownames(de_result) <- de_result$gene_symbol
+  return(de_result)
+}
+
+de_genes_0.1_0.1 <- use_symbol(de_genes_0.1_0.1, gene_id_to_name)
+
+nrow(de_genes_0.1_0.1)
+
+# save DE genes
+write.csv(de_genes_0.1_0.1, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc0.1_pct0.1.csv")
+```
+
+### wilco_lfc0.5_pct0.5 (16 genes)
+
+Notice, in these 16 genes, their log foldchange are larger than 2 except 2 genes (Slc38a11, Rasal2)
+
+SLC38A11 Gene - Solute Carrier Family 38 Member 11
+Predicted to enable L-amino acid transmembrane transporter activity
+
+The RasGAP gene, RASAL2, is a tumor and metastasis suppressor.
+
+I would fix log foldchange > 1 and try to decrease the min.diff.pct to let more genes in.
+
+```{r Wilcoxon wilco_lfc0.5_pct0.5, eval=FALSE, include=FALSE}
+# find marker
+de_genes_0.5_0.5 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.5,
+                        logfc.threshold = 0.5)
+
+# use gene symbol name
+use_symbol <- function(de_result, gene_map){
+  de_result$gene_symbol <- gene_map[rownames(de_result)]
+  de_result$ensemble_id <- rownames(de_result)
+  rownames(de_result) <- de_result$gene_symbol
+  return(de_result)
+}
+
+de_genes_0.5_0.5 <- use_symbol(de_genes_0.5_0.5, gene_id_to_name)
+
+nrow(de_genes_0.5_0.5)
+
+# save DE genes
+write.csv(de_genes_0.5_0.5, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc0.5_pct0.5.csv")
+```
+
+### wilco_lfc1_pct0.5 (16 genes)
+
+```{r Wilcoxon wilco_lfc1_pct0.5, eval=FALSE, include=FALSE}
+# find marker
+de_genes_1_0.5 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.5,
+                        logfc.threshold = 1)
+
+de_genes_1_0.5 <- use_symbol(de_genes_1_0.5, gene_id_to_name)
+
+nrow(de_genes_1_0.5)
+
+# save DE genes
+write.csv(de_genes_1_0.5, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc1_pct0.5.csv")
+```
+
+### wilco_lfc1_pct0.2 (264 genes)
+
+```{r Wilcoxon wilco_lfc1_pct0.2, eval=FALSE, include=FALSE}
+# find marker
+de_genes_1_0.2 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.2,
+                        logfc.threshold = 1)
+
+de_genes_1_0.2 <- use_symbol(de_genes_1_0.2, gene_id_to_name)
+
+nrow(de_genes_1_0.2)
+
+# save DE genes
+write.csv(de_genes_1_0.2, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc1_pct0.2.csv")
+```
+
+### wilco_lfc1_pct0.1 (827 genes)
+
+```{r Wilcoxon wilco_lfc1_pct0.1, eval=FALSE, include=FALSE}
+# find marker
+de_genes_1_0.1 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.1,
+                        logfc.threshold = 1)
+
+de_genes_1_0.1 <- use_symbol(de_genes_1_0.1, gene_id_to_name)
+
+nrow(de_genes_1_0.1)
+
+# save DE genes
+write.csv(de_genes_1_0.1, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc1_pct0.1.csv")
+```
+
+### wilco_lfc1_pct0.05 (1480 genes)
+
+```{r Wilcoxon wilco_lfc1_pct0.05}
+# find marker
+de_genes_1_0.05 <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.05,
+                        logfc.threshold = 1)
+
+de_genes_1_0.05 <- use_symbol(de_genes_1_0.05, gene_id_to_name)
+
+nrow(de_genes_1_0.05)
+
+de_genes_1_0.05$min.diff.pct <- abs(de_genes_1_0.05$pct.1 - de_genes_1_0.05$pct.2)
+
+# save DE genes
+write.csv(de_genes_1_0.05, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_wilco_lfc1_pct0.05.csv")
+```
+
+## MAST: suitable for scRNA-seq dataset
+
+### MAST_lfc0.05_pct0.05 (5075 genes)
+
+```{r MAST, eval=FALSE, include=FALSE}
+# find marker
+de_genes <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.05,
+                        logfc.threshold = 0.05,
+                        test.use = "MAST")
+
+# use gene symbol name
+de_genes <- use_symbol(de_genes, gene_id_to_name)
+
+nrow(de_genes)
+
+# save DE genes
+write.csv(de_genes, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_MAST_lfc0.05_pct0.05.csv")
+```
+
+## bimod: Likelihood-ratio test for single cell feature expression.
+
+### bimod_lfc0.05_pct0.05 (5075 genes)
+
+```{r bimod, eval=FALSE, include=FALSE}
+# find marker
+de_genes <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.05,
+                        logfc.threshold = 0.05,
+                        test.use = "bimod")
+
+# use gene symbol name
+de_genes <- use_symbol(de_genes, gene_id_to_name)
+
+nrow(de_genes)
+
+# save DE genes
+write.csv(de_genes, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_bimod_lfc0.05_pct0.05.csv")
+```
+
+## roc: Standard AUC classifier
+
+### roc_lfc0.05_pct0.05 (5075 genes)
+
+```{r roc, eval=FALSE, include=FALSE}
+# find marker
+de_genes <- FindMarkers(EECs_PC_39_2_re, 
+                        ident.1 = "Tph1_positive", 
+                        ident.2 = "Gcg_positive",
+                        min.diff.pct = 0.05,
+                        logfc.threshold = 0.05,
+                        test.use = "roc")
+
+# use gene symbol name
+de_genes <- use_symbol(de_genes, gene_id_to_name)
+
+nrow(de_genes)
+
+# save DE genes
+write.csv(de_genes, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_roc_lfc0.05_pct0.05.csv")
+```
+
+## DESeq2: negative binomial distribution, suitable for bulkRNA-seq dataset, need to pseudobulk when applied to scRNA-seq
+
+I re-grouped the dataset by "segment + sub_type", and got "pseudo-sample" like "g1_Gcg-positive", "g1_Tph1-positive", "g2_Other"
+
+### DESeq2 (14329 genes)
+
+```{r DESeq2}
+head(EECs_PC_39_2_re@meta.data$donor_id)
+# There is only one level in "donor_id" : "pooled"
+
+head(EECs_PC_39_2_re@meta.data$segment)
+# use "segment" as "donor_id", because it can be seen as biological replicates
+
+# generate pseudo-data by "segment + sub_type"
+pseudo_data <- AggregateExpression(
+  EECs_PC_39_2_re,
+  group.by = c("segment", "sub_type"),  
+  assays = "RNA",
+  return.seurat = TRUE,
+  slot = "counts"
+)
+
+# set cell identify
+pseudo_data$sub_type <- factor(pseudo_data$sub_type)
+pseudo_data$pseudo_id <- paste(pseudo_data$segment,
+                               pseudo_data$sub_type, sep = "_")
+Idents(pseudo_data) <- "pseudo_id"
+
+# find marker
+de_bulk <- FindMarkers(pseudo_data, 
+                        ident.1 = "Tph1-positive", 
+                        ident.2 = "Gcg-positive",
+                        group.by = "sub_type",
+                        min.diff.pct = 0.05,    # no use
+                        logfc.threshold = 0.05,   # no use
+                        test.use = "DESeq2")
+
+# use gene symbol name
+# de_bulk <- use_symbol(de_bulk, gene_id_to_name)
+de_bulk$gene_symbol <- gene_id_to_name[rownames(de_bulk)]
+de_bulk$ensemble_id <- rownames(de_bulk)
+rownames(de_bulk) <- de_bulk$gene_symbol
+
+length(rownames(de_bulk))
+
+# save DE genes
+write.csv(de_bulk, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_DESeq2.csv")
+
+# define min.diff.pct
+de_bulk$min.diff.pct <- abs(de_bulk$pct.1 - de_bulk$pct.2)
+```
+
+Note: If I group only by "sub_type" instead of "segment + sub_type", there will be an error !
+
+Error in ValidateCellGroups(object = object, cells.1 = cells.1, cells.2 = cells.2,  : 
+  Cell group 1 has fewer than 3 cells
+  
+This error is because DESeq2 requires at least 3 samples per group, and if I aggregated by "sub_type", each group (Tph1-positive / Gcg-positive / Other) has only one pseudo bulk sample, so DESeq2 cannot run.
+
+### DESeq2_lfc0.05_pct0.05 (10599 genes)
+
+```{r DESeq2_lfc0.05_pct0.05, eval=FALSE, include=FALSE}
+# filter genes whose min.diff.pct > 0.05 and abs(log2FC) > 0.05
+de_bulk_filtered <- subset(de_bulk, 
+                           abs(avg_log2FC) > 0.05 & min.diff.pct > 0.05)
+
+nrow(de_bulk_filtered)
+
+# save filtered DE genes
+write.csv(de_bulk_filtered, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_DESeq2_0.05_0.05.csv")
+```
+
+### DESeq2_lfc2_pct0.2 (122 genes)
+
+```{r DESeq2_lfc2_pct0.2, eval=FALSE, include=FALSE}
+# filter _lfc2_pct0.2
+de_bulk_filtered_2_0.2 <- subset(de_bulk, 
+                           abs(avg_log2FC) > 2 & min.diff.pct > 0.2)
+
+nrow(de_bulk_filtered_2_0.2)
+
+# save filtered DE genes
+write.csv(de_bulk_filtered_2_0.2, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_DESeq2_2_0.2.csv")
+```
+
+### DESeq2_lfc1_pct0.05 (1244 genes)
+
+```{r DESeq2_lfc1_pct0.05}
+# filter _lfc1_pct0.05
+de_bulk_filtered_1_0.05 <- subset(de_bulk, 
+                           abs(avg_log2FC) > 1 & min.diff.pct > 0.05)
+
+nrow(de_bulk_filtered_1_0.05)
+
+# save filtered DE genes
+write.csv(de_bulk_filtered_1_0.05, file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Tph1_vs_Gcg_DESeq2_1_0.05.csv")
+```
+
+### wilco_lfc2_pct0.2 and DESeq2_lfc2_pct0.2
+
+```{r generate wilco_lfc2_pct0.2 and DESeq2_lfc2_pct0.2, eval=FALSE, include=FALSE}
+de_bulk_filtered_2_0.2_0.05 <- subset(de_bulk_filtered_2_0.2, p_val_adj < 0.05)
+de_genes_2_0.2_0.05 <- subset(de_genes_2_0.2, p_val_adj < 0.05)
+
+cat("Number of DESeq2 genes (bulk):",
+    nrow(de_bulk_filtered_2_0.2_0.05), "\n")  # 29
+cat("Number of Wilcoxon genes (sc):", 
+    nrow(de_genes_2_0.2_0.05), "\n")  # 65
+
+write.csv(de_bulk_filtered_2_0.2_0.05, "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_DESeq2_2_0.2_0.05.csv", row.names = TRUE)
+
+write.csv(de_genes_2_0.2_0.05, "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_Wilcoxon_2_0.2_0.05.csv", row.names = TRUE)
+```
+
+### wilco_lfc1_pct0.05 and DESeq2_lfc1_pct0.05
+
+```{r generate wilco_llfc1_pct0.05 and DESeq2_lfc1_pct0.05}
+de_bulk_filtered_1_0.05_0.05 <- subset(de_bulk_filtered_1_0.05, p_val_adj < 0.05)
+de_genes_1_0.05_0.05 <- subset(de_genes_1_0.05, p_val_adj < 0.05)
+
+cat("Number of DESeq2 genes (bulk):",
+    nrow(de_bulk_filtered_1_0.05_0.05), "\n")  # 88
+cat("Number of Wilcoxon genes (sc):", 
+    nrow(de_genes_1_0.05_0.05), "\n")  # 125
+
+write.csv(de_bulk_filtered_1_0.05_0.05, "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_DESeq2_1_0.05_0.05.csv", row.names = TRUE)
+
+write.csv(de_genes_1_0.05_0.05, "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_Wilcoxon_1_0.05_0.05.csv", row.names = TRUE)
+```
+
+### split DE_genes_DESeq2_1_0.05_0.05
+
+```{r split DE_genes_DESeq2_1_0.05_0.05}
+DESeq2_Tph1 <- de_bulk_filtered_1_0.05_0.05$gene_symbol[de_bulk_filtered_1_0.05_0.05$avg_log2FC > 0]
+DESeq2_Gcg <- de_bulk_filtered_1_0.05_0.05$gene_symbol[de_bulk_filtered_1_0.05_0.05$avg_log2FC < 0]
+
+cat("# DE in Tph1 DESeq2: ", length(DESeq2_Tph1), "\n") # 27
+cat("# DE in Gcg DESeq2: ", length(DESeq2_Gcg), "\n") # 61
+
+DESeq2_Tph1_full <- de_bulk_filtered_1_0.05_0.05[de_bulk_filtered_1_0.05_0.05$gene_symbol %in% DESeq2_Tph1, ]
+
+DESeq2_Gcg_full <- de_bulk_filtered_1_0.05_0.05[de_bulk_filtered_1_0.05_0.05$gene_symbol %in% DESeq2_Gcg, ]
+
+
+write.csv(DESeq2_Tph1_full, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_DESeq2_1_0.05_0.05_Tph1.csv", 
+          row.names = FALSE)
+write.csv(DESeq2_Gcg_full, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_DESeq2_1_0.05_0.05_Gcg.csv", 
+          row.names = FALSE)
+```
+
+### split DE_genes_Wilcoxon_1_0.05_0.05
+
+```{r split DE_genes_Wilcoxon_1_0.05_0.05}
+Wilcoxon_Tph1 <- de_genes_1_0.05_0.05$gene_symbol[de_genes_1_0.05_0.05$avg_log2FC > 0]
+Wilcoxon_Gcg <- de_genes_1_0.05_0.05$gene_symbol[de_genes_1_0.05_0.05$avg_log2FC < 0]
+
+cat("# DE in Tph1 Wilcoxon: ", length(Wilcoxon_Tph1), "\n") # 49
+cat("# DE in Gcg Wilcoxon: ", length(Wilcoxon_Gcg), "\n") # 76
+
+Wilcoxon_Tph1_full <- de_genes_1_0.05_0.05[de_genes_1_0.05_0.05$gene_symbol %in% Wilcoxon_Tph1, ]
+
+Wilcoxon_Gcg_full <- de_genes_1_0.05_0.05[de_genes_1_0.05_0.05$gene_symbol %in% Wilcoxon_Gcg, ]
+
+write.csv(Wilcoxon_Tph1_full, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_Wilcoxon_1_0.05_0.05_Tph1.csv", 
+          row.names = FALSE)
+write.csv(Wilcoxon_Gcg_full, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_Wilcoxon_1_0.05_0.05_Gcg.csv", 
+          row.names = FALSE)
+```
+
+### check if I find known genes
+
+```{r check if I find known genes}
+genes_to_check <- c("Tph1", "Tac1", "Lmx1a", "Chga", "Ucn3", "Slc18a1", "Slc6a4",
+                    "Gcg", "Pyy", "Isl1", "Arx", "Pax6", "Nts", "Pcsk1")
+
+gene_check_DESeq2 <- data.frame(
+  gene = genes_to_check,
+  in_rownames = genes_to_check %in% rownames(de_bulk_filtered_1_0.05_0.05)
+)
+
+print(gene_check_DESeq2)
+
+gene_check_Wilcoxon <- data.frame(
+  gene = genes_to_check,
+  in_rownames = genes_to_check %in% rownames(de_genes_1_0.05_0.05)
+)
+
+print(gene_check_Wilcoxon)
+```
+
+### check info of marker genes
+
+```{r check info of marker genes}
+marker_genes <- de_genes_0.025[de_genes_0.025$gene_symbol %in% genes_to_check, ]
+
+write.csv(marker_genes, "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/marker_genes.csv", row.names = TRUE)
+```
+
+### Compare wilco_lfc2_pct0.2 and DESeq2_lfc2_pct0.2 
+
+Compare DE Genes between the single-cell level and the pseudobulk level results
+
+```{r compare wilco_lfc2_pct0.2 and DESeq2_lfc2_pct0.2, eval=FALSE, include=FALSE}
+common <- intersect(de_bulk_filtered_2_0.2_0.05$gene, 
+                          de_genes_2_0.2_0.05$gene)
+ 
+cat("Number of common genes:", length(common), "\n") # 27
+
+common_bulk <- de_bulk_filtered_2_0.2_0.05[de_bulk_filtered_2_0.2_0.05$gene %in% common, ]
+common_sc   <- de_genes_2_0.2_0.05[de_genes_2_0.2_0.05$gene %in% common, ]
+common_merged <- merge(common_bulk, common_sc, by = "gene_symbol", suffixes = c(".bulk", ".sc"))
+
+write.csv(common_merged, "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_common_merged_2_0.2_0.05.csv", row.names = FALSE)
+
+# only DESeq2
+only_bulk_genes <- setdiff(de_bulk_filtered_2_0.2_0.05$gene, common)
+only_bulk <- de_bulk_filtered_2_0.2_0.05[de_bulk_filtered_2_0.2_0.05$gene %in% only_bulk_genes, ]
+nrow(only_bulk)  # 2
+
+write.csv(only_bulk, "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_only_DESeq2_2_0.2_0.05.csv", row.names = FALSE)
+
+# only Wilcoxon
+only_sc_genes <- setdiff(de_genes_2_0.2_0.05$gene, common)
+only_sc <- de_genes_2_0.2_0.05[de_genes_2_0.2_0.05$gene %in% only_sc_genes, ]
+nrow(only_sc) # 38
+
+write.csv(only_sc, "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_only_Wilcoxon_2_0.2_0.05.csv", row.names = FALSE)
+```
+
+### split common DE genes into Tph1 and Gcg producing cells
+
+```{r, eval=FALSE, include=FALSE}
+common_Tph1 <- common_merged$gene_symbol[common_merged$avg_log2FC.sc > 0]
+common_Gcg <- common_merged$gene_symbol[common_merged$avg_log2FC.sc < 0]
+
+cat("# DE in Tph1 common: ", length(common_Tph1), "\n")
+cat("# DE in Gcg common: ", length(common_Gcg), "\n")
+
+write.csv(common_Tph1, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_common_Tph1.csv", 
+          row.names = FALSE)
+write.csv(common_Gcg, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_common_Gcg.csv", 
+          row.names = FALSE)
+```
+
+### split DESeq2 DE genes into Tph1 and Gcg producing cells
+
+```{r, eval=FALSE, include=FALSE}
+DESeq2_Tph1 <- only_bulk$gene_symbol[only_bulk$avg_log2FC > 0]
+DESeq2_Gcg <- only_bulk$gene_symbol[only_bulk$avg_log2FC < 0]
+
+cat("# DE in Tph1 DESeq2: ", length(DESeq2_Tph1), "\n")
+cat("# DE in Gcg DESeq2: ", length(DESeq2_Gcg), "\n")
+
+write.csv(DESeq2_Tph1, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_DESeq2_Tph1.csv", 
+          row.names = FALSE)
+write.csv(DESeq2_Gcg, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_DESeq2_Gcg.csv", 
+          row.names = FALSE)
+```
+
+### split Wilcoxon DE genes into Tph1 and Gcg producing cells
+
+```{r, eval=FALSE, include=FALSE}
+Wilcoxon_Tph1 <- only_sc$gene_symbol[only_sc$avg_log2FC > 0]
+Wilcoxon_Gcg <- only_sc$gene_symbol[only_sc$avg_log2FC < 0]
+
+cat("# DE in Tph1 Wilcoxon: ", length(Wilcoxon_Tph1), "\n")
+cat("# DE in Gcg Wilcoxon: ", length(Wilcoxon_Gcg), "\n")
+
+write.csv(Wilcoxon_Tph1, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_Wilcoxon_Tph1.csv", 
+          row.names = FALSE)
+write.csv(Wilcoxon_Gcg, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_Wilcoxon_Gcg.csv", 
+          row.names = FALSE)
+```
+
+### visualize DE genes
+
+```{r visualize DE genes, eval=FALSE, include=FALSE}
+# feature plot for only_sc gene 
+
+symbol_to_ensembl <- setNames(names(gene_id_to_name), gene_id_to_name)
+ensembl_to_plot <- symbol_to_ensembl[only_sc] 
+
+# FeaturePlot
+FeaturePlot(EECs_PC_39_2_re, 
+            features = ensembl_to_plot,
+            reduction = "umap",
+            pt.size = 0.5,
+            ncol = 2) +
+  ggtitle(only_sc)
+```
+
+### visualize using feature plot function
+
+### save as PDF
+
+```{r visualize DE genes use function, eval=FALSE, include=FALSE}
+plot_feature_with_symbol_to_pdf <- function(seurat_obj,
+                                            ens_ids,
+                                            gene_map,
+                                            pdf_file = "featureplots.pdf",
+                                            ncol = 2,
+                                            width = 8,
+                                            height = 4) {
+  gene_symbols <- gene_map[ens_ids]
+  
+  plots <- lapply(seq_along(ens_ids), function(i) {
+    FeaturePlot(seurat_obj,
+                features = ens_ids[i],
+                reduction = "umap") +
+      ggtitle(gene_symbols[i])
+  })
+  
+  pdf(pdf_file, width = width * ncol, height = height * ceiling(length(plots) / ncol))
+  print(wrap_plots(plots, ncol = ncol))
+  dev.off()
+  
+  message("PDF saved to: ", pdf_file)
+}
+
+# common_Tph1
+ensembl_to_plot <- symbol_to_ensembl[common_Tph1]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_pdf(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot,
+  gene_map = gene_id_to_name,
+  pdf_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_common_Tph1_all.pdf",
+  ncol = 2
+)
+
+# common_Gcg
+ensembl_to_plot <- symbol_to_ensembl[common_Gcg]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_pdf(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot[1:6],
+  gene_map = gene_id_to_name,
+  pdf_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_common_Gcg_top6.pdf",
+  ncol = 2
+)
+
+# DESeq2_Tph1
+ensembl_to_plot <- symbol_to_ensembl[DESeq2_Tph1]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_pdf(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot,
+  gene_map = gene_id_to_name,
+  pdf_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_DESeq2_Tph1_all.pdf",
+  ncol = 2
+)
+
+# DESeq2_Gcg
+ensembl_to_plot <- symbol_to_ensembl[DESeq2_Gcg]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_pdf(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot,
+  gene_map = gene_id_to_name,
+  pdf_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_DESeq2_Gcg_all.pdf",
+  ncol = 2
+)
+
+# Wilcoxon_Tph1
+ensembl_to_plot <- symbol_to_ensembl[Wilcoxon_Tph1]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_pdf(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot,
+  gene_map = gene_id_to_name,
+  pdf_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_Wilcoxon_Tph1_all.pdf",
+  ncol = 2
+)
+
+# Wilcoxon_Gcg
+ensembl_to_plot <- symbol_to_ensembl[Wilcoxon_Gcg]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_pdf(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot[1:6],
+  gene_map = gene_id_to_name,
+  pdf_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_Wilcoxon_Gcg_top6.pdf",
+  ncol = 2
+ )
+```
+
+### save as PNG
+
+```{r save as PNG}
+plot_feature_with_symbol_to_png <- function(seurat_obj,
+                                            ens_ids,
+                                            gene_map,
+                                            output_file = "featureplot.png",
+                                            ncol = 2,
+                                            width = 6,
+                                            height = 4,
+                                            pt.size = 1.5,
+                                            super_title = "Feature Plots",
+                                            dpi = 300) {
+  gene_symbols <- gene_map[ens_ids]
+
+  plots <- lapply(seq_along(ens_ids), function(i) {
+    FeaturePlot(seurat_obj,
+                features = ens_ids[i],
+                reduction = "umap",
+                pt.size = pt.size) +
+      ggtitle(gene_symbols[i]) +
+      theme(plot.title = element_text(hjust = 0.5))
+  })
+
+  combined_plot <- wrap_plots(plots, ncol = ncol) +
+    plot_annotation(title = super_title,
+                    theme = theme(plot.title = element_text(hjust = 0.5, size = 16, face = "bold")))
+
+  total_width <- width * ncol
+  total_height <- height * ceiling(length(plots) / ncol)
+
+  ggsave(output_file, plot = combined_plot, width = total_width, height = total_height, dpi = dpi)
+
+  message("PNG saved to: ", output_file)
+}
+
+symbol_to_ensembl <- setNames(names(gene_id_to_name), gene_id_to_name)
+
+# common_Tph1
+
+#common_Tph1 <- common_Tph1[order(abs(common_merged$avg_log2FC.sc[common_merged$avg_log2FC.sc > 0]), decreasing = TRUE)]
+
+#ensembl_to_plot <- symbol_to_ensembl[as.character(common_Tph1)]
+#ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+#plot_feature_with_symbol_to_png(
+#  seurat_obj = EECs_PC_39_2_re,
+#  ens_ids = ensembl_to_plot,
+#  gene_map = gene_id_to_name,
+#  output_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_common_Tph1_all.png",
+#  ncol = 3,
+#  pt.size = 3,
+#  super_title = "All DE Genes in Tph1 producing Cells by common"
+#)
+
+# common_Gcg
+#common_Gcg <- common_Gcg[order(abs(common_merged$avg_log2FC.sc[common_merged$avg_log2FC.sc > 0]), decreasing = TRUE)]
+
+#ensembl_to_plot <- symbol_to_ensembl[as.character(common_Gcg)]
+#ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+#plot_feature_with_symbol_to_png(
+#  seurat_obj = EECs_PC_39_2_re,
+#  ens_ids = ensembl_to_plot[1:6],
+#  gene_map = gene_id_to_name,
+#  output_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_common_Gcg_top6.png",
+#  ncol = 3,
+#  pt.size = 3,
+#  super_title = "Top 6 DE Genes in Gcg producing Cells by common"
+#)
+
+# DESeq2_Tph1
+DESeq2_Tph1 <- DESeq2_Tph1[order(de_bulk_filtered_1_0.05_0.05[as.character(DESeq2_Tph1), "min.diff.pct"], decreasing = TRUE)]
+
+ensembl_to_plot <- symbol_to_ensembl[as.character(DESeq2_Tph1)]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_png(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot[1:6],
+  gene_map = gene_id_to_name,
+  output_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_DESeq2_Tph1_top6.png",
+  ncol = 3,
+  pt.size = 3,
+  super_title = "Top6 DE Genes in Tph1 producing Cells by DESeq2"
+)
+
+# DESeq2_Gcg
+DESeq2_Gcg <- DESeq2_Gcg[order(de_bulk_filtered_1_0.05_0.05[as.character(DESeq2_Gcg), "p_val_adj"], decreasing = F)]
+
+ensembl_to_plot <- symbol_to_ensembl[as.character(DESeq2_Gcg)]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_png(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot[1:6],
+  gene_map = gene_id_to_name,
+  output_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_DESeq2_Gcg_top6.png",
+  ncol = 3,
+  pt.size = 3,
+  super_title = "Top6 DE Genes in Gcg producing Cells by DESeq2"
+)
+
+# Wilcoxon_Tph1
+Wilcoxon_Tph1 <- Wilcoxon_Tph1[order(de_genes_1_0.05_0.05[as.character(Wilcoxon_Tph1), "p_val_adj"], decreasing = F)]
+ensembl_to_plot <- symbol_to_ensembl[as.character(Wilcoxon_Tph1)]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_png(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot[1:9],
+  gene_map = gene_id_to_name,
+  output_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_Wilcoxon_Tph1_top9.png",
+  ncol = 3,
+  pt.size = 3,
+  super_title = "Top9 DE Genes in Tph1 producing Cells by Wilcoxon"
+)
+
+# Wilcoxon_Gcg
+Wilcoxon_Gcg <- Wilcoxon_Gcg[order(de_genes_1_0.05_0.05[as.character(Wilcoxon_Gcg), "p_val_adj"], decreasing = F)]
+
+ensembl_to_plot <- symbol_to_ensembl[as.character(Wilcoxon_Gcg)]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_png(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot[1:6],
+  gene_map = gene_id_to_name,
+  output_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_Wilcoxon_Gcg_top6.png",
+  ncol = 3,
+  pt.size = 3,
+  super_title = "Top6 DE Genes in Gcg producing Cells by Wilcoxon"
+ )
+
+# genes_to_check_Tph1
+genes_to_check_Tph1 <- c("Tph1", "Tac1", "Lmx1a", "Chga", "Ucn3", "Slc18a1", "Slc6a4")
+
+ensembl_to_plot <- symbol_to_ensembl[as.character(genes_to_check_Tph1)]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_png(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot,
+  gene_map = gene_id_to_name,
+  output_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_marker_genes_Tph1.png",
+  ncol = 3,
+  pt.size = 3,
+  super_title = "genes_to_check_Tph1"
+ )
+
+# genes_to_check_Gcg
+genes_to_check_Gcg <- c("Gcg", "Pyy", "Isl1", "Arx", "Pax6", "Nts", "Pcsk1")
+
+ensembl_to_plot <- symbol_to_ensembl[as.character(genes_to_check_Gcg)]
+ensembl_to_plot <- ensembl_to_plot[!is.na(ensembl_to_plot)]
+
+plot_feature_with_symbol_to_png(
+  seurat_obj = EECs_PC_39_2_re,
+  ens_ids = ensembl_to_plot,
+  gene_map = gene_id_to_name,
+  output_file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/Featureplots_marker_genes_Gcg.png",
+  ncol = 3,
+  pt.size = 3,
+  super_title = "marker_genes_Gcg"
+ )
+
+# de_genes_0.025[de_genes_0.025$gene_symbol == "Slc6a4",]
+# FeaturePlot(EECs_PC_39_2_re, features = "ENSMUSG00000020838", reduction = "umap", pt.size = 3)
+
+# de_genes_0.025[de_genes_0.025$gene_symbol == "Pcsk1",]
+# FeaturePlot(EECs_PC_39_2_re, features = "ENSMUSG00000021587", reduction = "umap", pt.size = 3)
+
+```
+
+              p_val avg_log2FC pct.1 pct.2 p_val_adj gene_symbol        ensemble_id
+Pcsk1 0.0001700247   0.603163 0.956 0.941         1       Pcsk1 ENSMUSG00000021587
+
+     
+             p_val avg_log2FC pct.1 pct.2 p_val_adj gene_symbol        ensemble_id
+Slc6a4 0.007895565  -2.030163 0.038 0.137         1      Slc6a4 ENSMUSG00000020838
+
+
+### DE_diff_barplot
+
+```{r DE_diff_barplot, eval=FALSE, include=FALSE}
+df <- data.frame(
+  Category = rep(c("Common", "DESeq2", "Wilcoxon"), each = 2),
+  Subgroup = rep(c("Tph1", "Gcg"), 3),
+  Count = c(7, 20, 1, 1, 6, 32)
+)
+
+df$Subgroup <- factor(df$Subgroup, levels = c("Tph1", "Gcg"))
+
+p <- ggplot(df, aes(x = Category, y = Count, fill = Subgroup)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.6) +
+  geom_text(aes(label = Count), 
+            position = position_dodge(width = 0.8), 
+            vjust = -0.3, size = 4) +
+  labs(title = "# of DE Genes by different methods",
+       y = "Number of DE Genes") +
+  scale_fill_manual(values = c("Tph1" = "#E69F00", "Gcg" = "#56B4E9")) +
+  theme_minimal(base_size = 14) +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"),
+    panel.background = element_rect(fill = NA, color = NA),
+    plot.background = element_rect(fill = NA, color = NA),
+    legend.background = element_rect(fill = NA, color = NA),
+    panel.grid = element_blank()
+    )
+
+png("/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_diff_barplot.png",
+    width = 2400, height = 1600, res = 300, bg = "transparent")
+print(p)
+dev.off()
+
+message("saved as PNG")
+```
+
+## Identify potential regulatory elements governing the major lineages of EEC
+
+
+## Session Info
+
+```{r Session Info}
+sessionInfo()
+```
+
+
+
+
+
+
+
+
+
+### Gene Annotation
+
+```{r annotation, eval = FALSE, include=FALSE}
+mart <- useEnsembl(biomart = "genes", dataset = "mmusculus_gene_ensembl",
+                   host = "https://www.ensembl.org")
+# availble host: 
+# "https://www.ensembl.org"
+# "https://asia.ensembl.org"
+# "https://useast.ensembl.org"
+
+gene_annotations <- getBM(
+    attributes = c("ensembl_gene_id", "mgi_symbol"), 
+    filters = "ensembl_gene_id",
+    values = rownames(zwickdata),  
+    mart = mart
+)
+
+head(gene_annotations)
+
+# add "gene_symbol" to Seurat Object
+rownames(gene_annotations) <- gene_annotations$ensembl_gene_id
+zwickdata@assays$RNA[,"gene_symbol"] <- gene_annotations[rownames(zwickdata), "mgi_symbol"]
+
+# delete 
+zwickdata@meta.data <- zwickdata@meta.data %>% select(-gene_symbol)
+```
+
+
+```{r, eval=FALSE, include=FALSE}
+names(de_bulk_filtered_2_0.2) <- paste0(names(de_bulk_filtered_2_0.2), ".bulk")
+de_bulk_filtered_2_0.2$gene <- rownames(de_bulk_filtered_2_0.2)
+
+names(de_genes_2_0.2) <- paste0(names(de_genes_2_0.2), ".sc")
+de_genes_2_0.2$gene <- rownames(de_genes_2_0.2)
+
+merge_data_2 <- merge(de_bulk_filtered_2_0.2, 
+                    de_genes_2_0.2, 
+                    by = "gene")
+
+merge_data_2 <- merge_data_2[order(merge_data_2$p_val_adj.bulk), ]
+
+common <- merge_data_2$gene[which(merge_data_2$p_val_adj.bulk < 0.05 & 
+                                merge_data_2$p_val_adj.sc < 0.05)]
+
+only_bulk <- merge_data_2$gene[which(merge_data_2$p_val_adj.bulk < 0.05 & 
+                                    merge_data_2$p_val_adj.sc > 0.05)]
+
+merge_data_2 <- merge_data_2[order(merge_data_2$p_val.sc), ]
+
+only_sc <- merge_data_2$gene[which(merge_data_2$p_val_adj.bulk > 0.05 & 
+                                  merge_data_2$p_val_adj.sc < 0.05)]
+
+print(paste0('# Common: ', length(common))) # 602
+
+print(paste0('# Only in single-cell: ', length(only_sc)))  # 582
+
+print(paste0('# Only in bulk: ', length(only_bulk))) # 521
+
+# save common DE genes
+write.csv(common, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_common.csv", 
+          row.names = FALSE)
+
+# save DE genes by Wilcoxon
+write.csv(only_sc, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_Wilcoxon.csv", 
+          row.names = FALSE)
+
+# save DE genes by DESeq2
+write.csv(only_bulk, 
+          file = "/Users/quexianjie/Desktop/Projects/Zwick/diffexp/DE_genes_DESeq2.csv", 
+          row.names = FALSE)
+```
+
